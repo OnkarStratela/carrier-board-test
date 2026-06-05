@@ -65,6 +65,33 @@ sudo python3 carrier_test.py --non-interactive   # headless / CI (no y/n prompts
 
 `sudo` is required: the WS2812 LED strip and some sysfs reads need root.
 
+## Run everything and keep it on
+
+`carrier_test.py` runs a checklist once and exits. If instead you just want the
+board to come alive and **stay** alive (for a demo, a burn-in, or a quick "is it
+all working?" glance), use `run_all.py`:
+
+```bash
+chmod +x run_all.sh
+./run_all.sh                       # auto-uses sudo
+# or: sudo python3 run_all.py
+```
+
+It runs until you press **Ctrl+C**, driving all three visible components at once:
+
+- **RGB light** (WS2812 strip, GPIO12) — cycles **RED → BLUE → GREEN** forever
+  (hold time: `rgb_light.cycle_hold_seconds`).
+- **White light** (own GPIO, default **GPIO13**) — turns on at startup and
+  **stays solid on until you shut it down** (pin/brightness:
+  `white_light.gpio_pin` / `white_light.brightness`).
+- **Fan** — **starts slow and ramps faster every second** until full speed,
+  then holds. It uses a direct PWM pin if you set `fan.pwm_gpio_pin`, otherwise
+  the kernel thermal `cooling_device`, otherwise a CPU-stress fallback.
+
+Every status line is printed **green when the component is okay** and **red when
+it is not**, so the terminal tells you at a glance whether the board is healthy.
+On Ctrl+C everything is turned off cleanly (the white light included).
+
 ## Output
 
 - Live colored log per component (`+` ok, `!` warn, `x` fail, `-` info).

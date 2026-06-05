@@ -24,16 +24,20 @@
     "dma": 10,
     "brightness": 100,
     "invert": false,
-    "channel": 0
+    "channel": 0,
+    "cycle_hold_seconds": 1.0,
+    "_cycle_hold_seconds": "run_all.py only: how long each colour (red/blue/green) is held before switching."
   },
 
   "white_light": {
     "enabled": true,
     "type": "gpio",
     "_type": "If your white illuminator is a separate on/off light on a GPIO, use 'gpio' and set gpio_pin. If it is actually the same WS2812 strip shown white, set type to 'ws281x_shared'.",
-    "gpio_pin": null,
-    "_gpio_pin": "BCM GPIO that switches the white light (via MOSFET/relay). REQUIRED if type is 'gpio'.",
-    "active_high": true
+    "gpio_pin": 13,
+    "_gpio_pin": "BCM GPIO that switches the white light (via MOSFET/relay). run_all.py holds this on for the whole session; defaults to GPIO13 (the always-on white LED from rfid_led.py) if left null.",
+    "active_high": true,
+    "brightness": 1.0,
+    "_brightness": "run_all.py only: white light PWM duty 0.0-1.0 while held on."
   },
 
   "pi": {
@@ -46,7 +50,12 @@
     "enabled": true,
     "stress_seconds": 8,
     "_stress": "Briefly loads the CPU to make the fan spin up so a tach reading can be confirmed.",
-    "min_expected_rpm": 100
+    "min_expected_rpm": 100,
+    "pwm_gpio_pin": null,
+    "_pwm_gpio_pin": "run_all.py only: set to the BCM GPIO of a directly-driven PWM fan to ramp it via duty cycle. Leave null to ramp the kernel thermal cooling_device (or fall back to CPU stress).",
+    "pwm_start": 0.2,
+    "pwm_step": 0.1,
+    "_pwm_ramp": "run_all.py only (pwm_gpio_pin mode): start at pwm_start duty, then add pwm_step every second until 100%."
   },
 
   "camera": {
