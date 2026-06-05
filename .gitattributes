@@ -1,0 +1,2 @@
+# Keep shell scripts as LF so they run correctly on the Raspberry Pi
+*.sh text eol=lf

@@ -1,0 +1,87 @@
+{
+  "_INFO": "Carrier board hardware test configuration. Edit pins/values to match YOUR wiring, then run:  sudo python3 carrier_test.py",
+
+  "general": {
+    "interactive": true,
+    "_interactive": "true = ask you to visually confirm lights/display/fan. false = drive hardware but mark visual checks as 'manual verify'.",
+    "results_dir": "results"
+  },
+
+  "power_switch": {
+    "enabled": true,
+    "gpio_pin": null,
+    "_gpio_pin": "Set to the BCM GPIO number IF your power switch is wired to a GPIO for sense/feedback. Leave null for a plain inline switch (then the test just confirms the board is powered).",
+    "active_high": true
+  },
+
+  "rgb_light": {
+    "enabled": true,
+    "type": "ws281x",
+    "_type": "ws281x = addressable WS2812 strip (matches your leds_on.py). 'gpio' = simple on/off LED.",
+    "led_count": 18,
+    "gpio_pin": 12,
+    "freq_hz": 800000,
+    "dma": 10,
+    "brightness": 100,
+    "invert": false,
+    "channel": 0
+  },
+
+  "white_light": {
+    "enabled": true,
+    "type": "gpio",
+    "_type": "If your white illuminator is a separate on/off light on a GPIO, use 'gpio' and set gpio_pin. If it is actually the same WS2812 strip shown white, set type to 'ws281x_shared'.",
+    "gpio_pin": null,
+    "_gpio_pin": "BCM GPIO that switches the white light (via MOSFET/relay). REQUIRED if type is 'gpio'.",
+    "active_high": true
+  },
+
+  "pi": {
+    "enabled": true,
+    "max_safe_temp_c": 80,
+    "min_total_ram_mb": 1500
+  },
+
+  "fan": {
+    "enabled": true,
+    "stress_seconds": 8,
+    "_stress": "Briefly loads the CPU to make the fan spin up so a tach reading can be confirmed.",
+    "min_expected_rpm": 100
+  },
+
+  "camera": {
+    "enabled": true,
+    "width": 1920,
+    "height": 1080,
+    "warmup_frames": 5
+  },
+
+  "sd_card": {
+    "enabled": true,
+    "min_free_gb": 1.0,
+    "speed_test_mb": 64,
+    "_speed_test_mb": "Size of the temporary file written/read to benchmark the card. Set 0 to skip the speed test."
+  },
+
+  "ethernet": {
+    "enabled": true,
+    "interface": "eth0",
+    "ping_host": "8.8.8.8"
+  },
+
+  "usb_ports": {
+    "enabled": true,
+    "expected_extra_ports": 2,
+    "_expected": "The daughter board adds these USB ports. The test lists devices and (interactive) asks you to hot-plug each port."
+  },
+
+  "power_cable": {
+    "enabled": true,
+    "_INFO": "Checks the Pi power-supply / under-voltage status via vcgencmd. A failing daughter-board power cable usually shows up as under-voltage throttling."
+  },
+
+  "display": {
+    "enabled": true,
+    "_INFO": "HDMI -> micro-HDMI display. The test detects connected outputs and (interactive) asks you to confirm the picture."
+  }
+}

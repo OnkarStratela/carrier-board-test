@@ -1,0 +1,22 @@
+# Carrier board test suite dependencies (install on the Raspberry Pi)
+#
+# Most checks (pi, sd card, fan, ethernet, usb, power, display) need NOTHING
+# beyond the standard Linux tools that ship with Raspberry Pi OS.
+#
+# The optional packages below enable the camera and LED light tests.
+
+# --- LED lights (RGB / white strip) ---
+# rpi_ws281x        # WS2812 addressable strip on GPIO12 (matches your leds_on.py)
+# gpiozero          # simple on/off GPIO control (white light, power-switch sense)
+# lgpio             # gpiozero backend for Raspberry Pi 5
+
+# --- Camera (any ONE of these works; Picamera2 is preferred on Pi OS) ---
+# picamera2         # install via apt: sudo apt install -y python3-picamera2
+# opencv-python     # fallback /dev/video0 capture (or: sudo apt install -y python3-opencv)
+# numpy
+
+# Install the system tools (recommended) with:
+#   sudo apt install -y python3-picamera2 python3-opencv rpicam-apps \
+#                       libraspberrypi-bin ethtool usbutils
+# Install the LED libraries with:
+#   sudo pip3 install rpi_ws281x gpiozero lgpio   (or use a venv)
