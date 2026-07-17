@@ -1,9 +1,4 @@
-"""Shared helpers for every carrier-board test module.
-
-Nothing in here imports hardware libraries at module load time, so the suite
-can be imported and syntax-checked on any machine (Windows/macOS) even though
-the tests themselves only do useful work on the Raspberry Pi.
-"""
+"""Shared helpers for every cb_test hardware module."""
 
 from __future__ import annotations
 
@@ -13,9 +8,23 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
-# ── Status values ───────────────────────────────────────────
+_active_gui = None
+
+
+def set_gui_context(gui) -> None:
+    global _active_gui
+    _active_gui = gui
+
+
+def _emit(level: str, msg: str, console_line: str) -> None:
+    if _active_gui and getattr(_active_gui, "log", None):
+        _active_gui.log(level, msg)
+    else:
+        print(console_line)
+
+
 PASS = "PASS"
 WARN = "WARN"
 FAIL = "FAIL"
@@ -23,7 +32,6 @@ SKIP = "SKIP"
 
 _STATUS_RANK = {PASS: 0, SKIP: 1, WARN: 2, FAIL: 3}
 
-# ── Colours (auto-disabled when output is not a terminal) ────
 _USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
 
 
@@ -32,30 +40,22 @@ def _c(code: str) -> str:
 
 
 RESET = _c("\033[0m")
-BOLD = _c("\033[1m")
 DIM = _c("\033[2m")
 RED = _c("\033[31m")
 GREEN = _c("\033[32m")
 YELLOW = _c("\033[33m")
-BLUE = _c("\033[34m")
 CYAN = _c("\033[36m")
 GREY = _c("\033[90m")
 
-_STATUS_COLOR = {PASS: GREEN, WARN: YELLOW, FAIL: RED, SKIP: GREY}
 
-
-def status_label(status: str) -> str:
-    return f"{_STATUS_COLOR.get(status, '')}{status}{RESET}"
-
-
-# ── Test result model ───────────────────────────────────────
 @dataclass
 class TestResult:
     key: str
     label: str
     status: str = PASS
-    lines: List[Tuple[str, str]] = field(default_factory=list)  # (level, message)
+    lines: List[Tuple[str, str]] = field(default_factory=list)
     duration_s: float = 0.0
+    details: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {
@@ -64,49 +64,49 @@ class TestResult:
             "status": self.status,
             "duration_s": round(self.duration_s, 3),
             "lines": [{"level": lvl, "message": msg} for lvl, msg in self.lines],
+            "details": self.details,
         }
 
 
 class Result:
-    """Incremental builder used inside each test. Call .ok/.info/.warn/.fail
-    as you discover things; the final status is computed automatically."""
-
     def __init__(self, key: str, label: str):
         self._res = TestResult(key=key, label=label)
         self._t0 = time.time()
         self._skip = False
 
-    # logging helpers -------------------------------------------------
     def info(self, msg: str) -> "Result":
         self._res.lines.append(("info", msg))
-        print(f"   {DIM}- {msg}{RESET}")
+        _emit("info", msg, f"   {DIM}- {msg}{RESET}")
         return self
 
     def ok(self, msg: str) -> "Result":
         self._res.lines.append(("ok", msg))
-        print(f"   {GREEN}+ {msg}{RESET}")
+        _emit("ok", msg, f"   {GREEN}+ {msg}{RESET}")
         return self
 
     def warn(self, msg: str) -> "Result":
         self._res.lines.append(("warn", msg))
         if _STATUS_RANK[WARN] > _STATUS_RANK[self._res.status]:
             self._res.status = WARN
-        print(f"   {YELLOW}! {msg}{RESET}")
+        _emit("warn", msg, f"   {YELLOW}! {msg}{RESET}")
         return self
 
     def fail(self, msg: str) -> "Result":
         self._res.lines.append(("err", msg))
         self._res.status = FAIL
-        print(f"   {RED}x {msg}{RESET}")
+        _emit("fail", msg, f"   {RED}x {msg}{RESET}")
         return self
 
     def skip(self, msg: str) -> "Result":
         self._res.lines.append(("info", msg))
         self._skip = True
-        print(f"   {GREY}~ {msg}{RESET}")
+        _emit("skip", msg, f"   {GREY}~ {msg}{RESET}")
         return self
 
-    # finalisation ----------------------------------------------------
+    def set_detail(self, key: str, value) -> "Result":
+        self._res.details[key] = value
+        return self
+
     def finalize(self) -> TestResult:
         if self._skip and self._res.status == PASS:
             self._res.status = SKIP
@@ -114,13 +114,11 @@ class Result:
         return self._res
 
 
-# ── Shell / environment helpers ─────────────────────────────
 def which(name: str) -> Optional[str]:
     return shutil.which(name)
 
 
 def run(cmd, timeout: int = 20) -> Tuple[int, str]:
-    """Run a command, returning (returncode, combined_output). Never raises."""
     try:
         proc = subprocess.run(
             cmd,
@@ -134,7 +132,7 @@ def run(cmd, timeout: int = 20) -> Tuple[int, str]:
         return 127, f"command not found: {cmd[0] if isinstance(cmd, (list, tuple)) else cmd}"
     except subprocess.TimeoutExpired:
         return 124, f"timed out after {timeout}s"
-    except Exception as exc:  # pragma: no cover - defensive
+    except Exception as exc:
         return 1, f"error running {cmd}: {exc}"
 
 
@@ -171,10 +169,10 @@ def human_bytes(num: float) -> str:
 
 
 def confirm(prompt: str, interactive: bool) -> Optional[bool]:
-    """Ask a yes/no question. Returns True/False, or None if non-interactive
-    (meaning the check could not be auto-verified and needs a manual look)."""
     if not interactive:
         return None
+    if _active_gui and getattr(_active_gui, "confirm", None):
+        return _active_gui.confirm(prompt)
     try:
         while True:
             ans = input(f"   {CYAN}? {prompt} [y/n]: {RESET}").strip().lower()
@@ -188,8 +186,17 @@ def confirm(prompt: str, interactive: bool) -> Optional[bool]:
         return None
 
 
+def prompt_wait(message: str) -> None:
+    if _active_gui and getattr(_active_gui, "prompt_wait", None):
+        _active_gui.prompt_wait(message)
+        return
+    try:
+        input(message)
+    except (EOFError, KeyboardInterrupt):
+        print()
+
+
 def visual_check(res: Result, question: str, interactive: bool, fail_on_no: bool = True) -> None:
-    """Record the outcome of a human visual confirmation onto `res`."""
     ans = confirm(question, interactive)
     if ans is True:
         res.ok("operator confirmed: " + question)
@@ -200,3 +207,18 @@ def visual_check(res: Result, question: str, interactive: bool, fail_on_no: bool
             res.warn("operator reported issue: " + question)
     else:
         res.warn("manual verification required (non-interactive): " + question)
+
+
+def show_info_popup(title: str, lines: List[str], interactive: bool) -> bool:
+    """Show a read-only info popup. Returns True when operator acknowledges."""
+    if not interactive:
+        return True
+    if _active_gui and getattr(_active_gui, "show_info_popup", None):
+        return _active_gui.show_info_popup(title, lines)
+    for line in lines:
+        print(f"   {line}")
+    try:
+        input("   Press Enter to continue...")
+        return True
+    except (EOFError, KeyboardInterrupt):
+        return False

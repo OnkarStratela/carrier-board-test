@@ -1,96 +1,132 @@
 {
-  "_INFO": "Carrier board hardware test configuration. Edit pins/values to match YOUR wiring, then run:  sudo python3 carrier_test.py",
+  "_INFO": "Bin carrier-board test — tuned from production Pi VN-10000000c2887ad4 (CM4, read-only audit 2026-07-13). Run: sudo python3 cb_test_gui.py",
 
   "general": {
     "interactive": true,
-    "_interactive": "true = ask you to visually confirm lights/display/fan. false = drive hardware but mark visual checks as 'manual verify'.",
-    "results_dir": "results"
+    "results_dir": "results",
+    "save_reports": false,
+    "sequential": false,
+    "_production_note": "On test SD card, stop rfid-led + uhf-keyboard-wedge before RGB/RFID tests to avoid GPIO12 and /run/rfid-wedge-tags.sock conflicts."
   },
 
   "power_switch": {
     "enabled": true,
     "gpio_pin": null,
-    "_gpio_pin": "Set to the BCM GPIO number IF your power switch is wired to a GPIO for sense/feedback. Leave null for a plain inline switch (then the test just confirms the board is powered).",
     "active_high": true
-  },
-
-  "rgb_light": {
-    "enabled": true,
-    "type": "ws281x",
-    "_type": "ws281x = addressable WS2812 strip (matches your leds_on.py). 'gpio' = simple on/off LED.",
-    "led_count": 18,
-    "gpio_pin": 12,
-    "freq_hz": 800000,
-    "dma": 10,
-    "brightness": 100,
-    "invert": false,
-    "channel": 0,
-    "cycle_hold_seconds": 1.0,
-    "_cycle_hold_seconds": "run_all.py only: how long each colour (red/blue/green) is held before switching."
-  },
-
-  "white_light": {
-    "enabled": true,
-    "type": "gpio",
-    "_type": "If your white illuminator is a separate on/off light on a GPIO, use 'gpio' and set gpio_pin. If it is actually the same WS2812 strip shown white, set type to 'ws281x_shared'.",
-    "gpio_pin": 13,
-    "_gpio_pin": "BCM GPIO that switches the white light (via MOSFET/relay). run_all.py holds this on for the whole session; defaults to GPIO13 (the always-on white LED from rfid_led.py) if left null.",
-    "active_high": true,
-    "brightness": 1.0,
-    "_brightness": "run_all.py only: white light PWM duty 0.0-1.0 while held on."
   },
 
   "pi": {
     "enabled": true,
     "max_safe_temp_c": 80,
-    "min_total_ram_mb": 1500
+    "min_total_ram_mb": 1500,
+    "_production": "CM4 Rev 1.1, 4 cores, ~7.6 GB RAM"
+  },
+
+  "display": {
+    "enabled": true,
+    "_production": "HDMI-A-1 @ 1024x600; touch via USB QinHeng USB2IIC_CTP_CONTROL (event3)"
+  },
+
+  "rgb_light": {
+    "enabled": true,
+    "type": "ws281x",
+    "led_count": 19,
+    "gpio_pin": 12,
+    "freq_hz": 600000,
+    "dma": 10,
+    "brightness": 255,
+    "invert": false,
+    "channel": 0,
+    "cycle_hold_seconds": 1.2
+  },
+
+  "white_light": {
+    "enabled": true,
+    "type": "gpio",
+    "gpio_pin": 13,
+    "active_high": true,
+    "pwm_slider": true,
+    "slider_initial_pct": 50,
+    "_production": "PWM_LED_PIN=13, full brightness 1.0 in rfid_led_wedge.py"
   },
 
   "fan": {
     "enabled": true,
-    "stress_seconds": 8,
-    "_stress": "Briefly loads the CPU to make the fan spin up so a tach reading can be confirmed.",
-    "min_expected_rpm": 100,
-    "pwm_gpio_pin": null,
-    "_pwm_gpio_pin": "run_all.py only: set to the BCM GPIO of a directly-driven PWM fan to ramp it via duty cycle. Leave null to ramp the kernel thermal cooling_device (or fall back to CPU stress).",
-    "pwm_start": 0.2,
-    "pwm_step": 0.1,
-    "_pwm_ramp": "run_all.py only (pwm_gpio_pin mode): start at pwm_start duty, then add pwm_step every second until 100%."
+    "i2c_controller": "emc2305",
+    "i2c_addr": "0x2f",
+    "i2c_bus": "i2c_csi_dsi",
+    "min_temp_c": 60,
+    "max_temp_c": 80,
+    "poll_interval_ms": 500,
+    "min_spin_rpm": 400,
+    "min_pwm_for_spin_check": 30,
+    "_production": "Off <60C; ramps 60–80C (warm→hot); full by 80C. Pi throttles ~80C+, critical ~85C."
+  },
+
+  "camera_gates": {
+    "_note": "Used by white light & camera panel — Continue only passes when these hold",
+    "min_slider_span_pct": 40,
+    "require_white_pwm": true
+  },
+
+  "rfid_reader": {
+    "enabled": true,
+    "backend": "wedge",
+    "_backend": "wedge = /run/rfid-wedge-tags.sock from uhf-keyboard-wedge. serial = direct CAEN on /dev/ttyACM0 (stop wedge first).",
+    "wedge_socket": "/run/rfid-wedge-tags.sock",
+    "test_tag_socket": "/run/cb-test-rfid-tags.sock",
+    "serial_port": "/dev/ttyACM0",
+    "baud_rate": 115200,
+    "tag_pattern": "[0-9A-Fa-f]{8,64}",
+    "min_tags_for_pass": 1,
+    "_production": "CAEN via MCP2200 -> ttyACM0; reader.conf power_mw=10; wedge types EPCs to Chromium + sends unique tags to socket"
+  },
+
+  "ecobin": {
+    "enabled": true,
+    "url": "https://ecobin.novira.tech",
+    "auto_login": true,
+    "ecobin_id": "NOV-69000000bd82b9f3",
+    "serial_number": "104",
+    "browser_width": 624,
+    "browser_height": 600,
+    "test_panel_width": 400,
+    "_note": "auto_login: ecobin_id + serial_number from production chromium profile (NOT Pi CPU serial)"
   },
 
   "camera": {
     "enabled": true,
-    "width": 1920,
-    "height": 1080,
-    "warmup_frames": 5
+    "width": 1280,
+    "height": 720,
+    "preview_width": 640,
+    "preview_height": 480,
+    "warmup_frames": 3,
+    "_production": "Pi Camera Module 3 (IMX708) on CAM0 — Picamera2; boot: cam0-fix + imx708,cam0"
   },
 
   "sd_card": {
     "enabled": true,
     "min_free_gb": 1.0,
-    "speed_test_mb": 64,
-    "_speed_test_mb": "Size of the temporary file written/read to benchmark the card. Set 0 to skip the speed test."
+    "speed_test_mb": 32,
+    "_production": "32 GB SL32G card, ~25 GB free on production image"
   },
 
   "ethernet": {
     "enabled": true,
     "interface": "eth0",
-    "ping_host": "8.8.8.8"
+    "ping_host": "8.8.8.8",
+    "_production": "Built-in eth0 + USB RTL8152 (often eth1 on hub). Both down with no cable = ideal for bench. Production uses wlan0 for IP."
   },
 
   "usb_ports": {
     "enabled": true,
-    "expected_extra_ports": 2,
-    "_expected": "The daughter board adds these USB ports. The test lists devices and (interactive) asks you to hot-plug each port."
+    "expected_extra_ports": 4,
+    "poll_interval_ms": 1000,
+    "_production": "Board stack top→bottom: CAEN, Display touch, FREE, FREE. Rear panel: 2 FREE USBs. Video = micro HDMI."
   },
 
-  "power_cable": {
+  "daughter_cable": {
     "enabled": true,
-    "_INFO": "Checks the Pi power-supply / under-voltage status via vcgencmd. A failing daughter-board power cable usually shows up as under-voltage throttling."
-  },
-
-  "display": {
-    "enabled": true,
-    "_INFO": "HDMI -> micro-HDMI display. The test detects connected outputs and (interactive) asks you to confirm the picture."
+    "depends_on": ["power_switch", "ethernet", "usb_ports"]
   }
 }

@@ -1,1 +1,1 @@
-"""Hardware test modules for the carrier board test suite."""
+# Carrier board hardware test modules

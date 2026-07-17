@@ -1,0 +1,20 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2835";
+
+	fragment@0 {
+		target-path = "/cam0_clk";
+		__overlay__ {
+			clock-frequency = <24000000>;
+		};
+	};
+
+	fragment@1 {
+		target-path = "/cam0_regulator";
+		__overlay__ {
+			status = "okay";
+		};
+	};
+};

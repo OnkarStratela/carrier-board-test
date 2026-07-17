@@ -1,11 +1,4 @@
-"""Test 6: Pi camera - detect the camera and capture a real test frame.
-
-Mirrors the capture strategy used by the main project's vision_processor.py:
-  1) Picamera2 (preferred on Raspberry Pi OS)
-  2) rpicam-still / libcamera-still CLI
-  3) OpenCV VideoCapture(/dev/video0)
-A snapshot is saved into the results folder so you can eyeball image quality.
-"""
+"""Combined white light + Pi camera — live preview under illumination."""
 
 from __future__ import annotations
 
@@ -14,130 +7,77 @@ import os
 import time
 
 from . import common as C
-
-
-def _snapshot_path(ctx) -> str:
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    return os.path.join(ctx.results_dir, f"camera_test_{stamp}.jpg")
-
-
-def _try_picamera2(ctx, res, cfg) -> bool:
-    try:
-        from picamera2 import Picamera2
-    except Exception:
-        res.info("picamera2 not available")
-        return False
-    try:
-        cams = Picamera2.global_camera_info()
-        if not cams:
-            res.warn("picamera2 loaded but reports NO cameras attached (check ribbon cable)")
-            return False
-        res.info(f"picamera2 detects {len(cams)} camera(s): "
-                 + ", ".join(str(c.get('Model', '?')) for c in cams))
-        picam = Picamera2()
-        w = cfg.get("width", 1920)
-        h = cfg.get("height", 1080)
-        config = picam.create_still_configuration(main={"size": (w, h)})
-        picam.configure(config)
-        picam.start()
-        for _ in range(int(cfg.get("warmup_frames", 5))):
-            picam.capture_array()
-            time.sleep(0.05)
-        path = _snapshot_path(ctx)
-        picam.capture_file(path)
-        picam.stop()
-        picam.close()
-        if os.path.isfile(path) and os.path.getsize(path) > 1024:
-            res.ok(f"captured frame via Picamera2 -> {path}")
-            return True
-        res.fail("Picamera2 capture produced an empty/tiny file")
-        return False
-    except Exception as exc:
-        res.warn(f"Picamera2 capture failed: {exc}")
-        return False
-
-
-def _try_rpicam_cli(ctx, res, cfg) -> bool:
-    tool = C.which("rpicam-still") or C.which("libcamera-still")
-    if not tool:
-        res.info("rpicam-still/libcamera-still not installed")
-        return False
-    # Quick enumeration first
-    list_tool = C.which("rpicam-hello") or C.which("libcamera-hello")
-    if list_tool:
-        rc, out = C.run([list_tool, "--list-cameras"], timeout=15)
-        if "Available cameras" in out and "No cameras available" not in out:
-            res.info("CLI reports an available camera")
-        elif "No cameras available" in out:
-            res.warn("CLI reports NO cameras available (check ribbon cable / config)")
-    path = _snapshot_path(ctx)
-    w = cfg.get("width", 1920)
-    h = cfg.get("height", 1080)
-    rc, out = C.run([tool, "-n", "-t", "800", "--width", str(w), "--height", str(h),
-                     "-o", path], timeout=30)
-    if rc == 0 and os.path.isfile(path) and os.path.getsize(path) > 1024:
-        res.ok(f"captured frame via {os.path.basename(tool)} -> {path}")
-        return True
-    res.warn(f"{os.path.basename(tool)} capture failed (rc={rc}): {out[:200]}")
-    return False
-
-
-def _try_opencv(ctx, res, cfg) -> bool:
-    try:
-        import cv2
-    except Exception:
-        res.info("opencv (cv2) not available")
-        return False
-    devices = sorted(glob.glob("/dev/video*"))
-    if devices:
-        res.info(f"video devices: {', '.join(devices)}")
-    for idx in range(0, 4):
-        cap = cv2.VideoCapture(idx)
-        if not cap.isOpened():
-            cap.release()
-            continue
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, cfg.get("width", 1920))
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cfg.get("height", 1080))
-        ok = False
-        frame = None
-        for _ in range(int(cfg.get("warmup_frames", 5)) + 1):
-            ok, frame = cap.read()
-            time.sleep(0.05)
-        cap.release()
-        if ok and frame is not None:
-            path = _snapshot_path(ctx)
-            try:
-                cv2.imwrite(path, frame)
-            except Exception:
-                path = None
-            res.ok(f"captured frame via OpenCV /dev/video{idx}"
-                   + (f" -> {path}" if path else ""))
-            return True
-    res.warn("OpenCV could not read a frame from any /dev/video* device")
-    return False
+from .camera_capture import camera_available, probe_camera
 
 
 def test_camera(ctx):
     cfg = ctx.cfg("camera")
-    res = C.Result("camera", "6. Pi camera")
+    white_cfg = ctx.cfg("white_light")
+    res = C.Result("camera", "5. White light & camera")
 
-    # Low-level device hints
-    vchiq = os.path.exists("/dev/vchiq")
+    status = probe_camera()
+    res.info(f"camera probe: {status}")
+
     videos = sorted(glob.glob("/dev/video*"))
-    if vchiq:
-        res.info("/dev/vchiq present (camera stack available)")
     if videos:
-        res.info(f"camera/v4l devices: {', '.join(videos)}")
-    if not vchiq and not videos and not C.which("rpicam-hello"):
-        res.warn("no obvious camera device nodes found")
+        res.info(f"video devices: {', '.join(videos)}")
 
-    if _try_picamera2(ctx, res, cfg):
-        return res.finalize()
-    if _try_rpicam_cli(ctx, res, cfg):
-        return res.finalize()
-    if _try_opencv(ctx, res, cfg):
-        return res.finalize()
+    confirmed = None
+    if ctx.interactive and ctx.gui and getattr(ctx.gui, "run_camera_preview", None):
+        confirmed = ctx.gui.run_camera_preview(cfg, white_cfg)
+    else:
+        confirmed = _capture_fallback(ctx, res, cfg)
 
-    res.fail("could not capture an image from any camera backend "
-             "(check the camera ribbon cable, and enable the camera in raspi-config)")
+    if confirmed is True:
+        res.ok("operator confirmed white light & camera — hardware gates passed")
+    elif confirmed is False:
+        res.fail("white light & camera failed (cancelled or hardware gates not met)")
+    else:
+        if not camera_available():
+            res.fail(status)
+        else:
+            res.fail("camera preview unavailable — cannot pass without live proof")
+
     return res.finalize()
+
+
+def _capture_fallback(ctx, res, cfg) -> bool:
+    """Headless / no-GUI fallback: capture one still frame."""
+    from .camera_capture import frame_looks_alive
+
+    w, h = cfg.get("width", 1280), cfg.get("height", 720)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    save = ctx.config.get("general", {}).get("save_reports", True)
+    out_dir = ctx.results_dir if save else "/tmp"
+    path = os.path.join(out_dir, f"camera_test_{stamp}.jpg")
+
+    try:
+        from picamera2 import Picamera2
+
+        cams = Picamera2.global_camera_info()
+        if not cams:
+            res.fail(probe_camera())
+            return False
+        picam = Picamera2() if cfg.get("camera_index") is None else Picamera2(int(cfg.get("camera_index", 0)))
+        picam.configure(picam.create_still_configuration(main={"size": (w, h), "format": "RGB888"}))
+        picam.start()
+        time.sleep(0.5)
+        for _ in range(int(cfg.get("warmup_frames", 3))):
+            picam.capture_array("main")
+        arr = picam.capture_array("main")
+        picam.capture_file(path)
+        picam.stop()
+        picam.close()
+        alive, detail = frame_looks_alive(arr)
+        res.info(f"frame check: {detail}")
+        if not alive:
+            res.fail(f"captured frame failed liveliness check: {detail}")
+            return False
+        if os.path.isfile(path) and os.path.getsize(path) > 1024:
+            res.ok(f"captured still -> {path}")
+            return C.confirm("Did the camera capture look OK?", ctx.interactive) is True
+    except Exception as exc:
+        res.info(f"Picamera2 fallback: {exc}")
+
+    res.fail("could not open camera")
+    return False

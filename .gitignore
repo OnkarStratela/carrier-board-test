@@ -13,3 +13,9 @@ env/
 # OS
 .DS_Store
 Thumbs.db
+
+# Large build artifacts (rebuild locally)
+build/cache/
+*.img
+*.img.xz
+build/*.tgz

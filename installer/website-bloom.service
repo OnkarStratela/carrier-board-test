@@ -1,0 +1,16 @@
+[Unit]
+Description=Ecobin website counter watcher (CDP bloom trigger)
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/opt/cb_test/ecobin
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/home/pi/.Xauthority
+ExecStart=/usr/bin/python3 /opt/cb_test/ecobin/website_bloom_watcher.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,12 +1,4 @@
-"""Tests 2 & 3: RGB light and White light.
-
-The RGB light is the WS2812 addressable strip on GPIO12 (matches leds_on.py).
-The white light may be either:
-  - a separate on/off illuminator on its own GPIO  (type: "gpio"), or
-  - the same WS2812 strip driven full white            (type: "ws281x_shared").
-
-Both tests physically drive the hardware, then ask the operator to confirm.
-"""
+"""Tests 4 & 5: RGB light (WS2812 GPIO12) and white light (GPIO13 PWM)."""
 
 from __future__ import annotations
 
@@ -16,15 +8,14 @@ from . import common as C
 
 
 def _make_strip(cfg):
-    """Build and begin a WS2812 PixelStrip from config. Returns (strip, Color)."""
     from rpi_ws281x import PixelStrip, Color
     strip = PixelStrip(
-        cfg.get("led_count", 18),
+        cfg.get("led_count", 19),
         cfg.get("gpio_pin", 12),
-        cfg.get("freq_hz", 800000),
+        cfg.get("freq_hz", 600000),
         cfg.get("dma", 10),
         cfg.get("invert", False),
-        cfg.get("brightness", 100),
+        cfg.get("brightness", 255),
         cfg.get("channel", 0),
     )
     strip.begin()
@@ -37,45 +28,65 @@ def _fill(strip, color):
     strip.show()
 
 
-# ── RGB light (WS2812 strip) ────────────────────────────────
 def test_rgb_light(ctx):
     cfg = ctx.cfg("rgb_light")
-    res = C.Result("rgb_light", "2. RGB light")
+    res = C.Result("rgb_light", "4. RGB light")
 
     if not C.is_root():
-        res.warn("not running as root - WS2812 on GPIO needs sudo; result may be unreliable")
+        res.warn("not running as root — WS2812 may need sudo")
 
     try:
         strip, Color = _make_strip(cfg)
     except ImportError:
-        res.fail("rpi_ws281x not installed (pip3 install rpi_ws281x). Cannot drive RGB strip.")
+        res.fail("rpi_ws281x not installed (pip3 install rpi_ws281x)")
         return res.finalize()
     except Exception as exc:
-        res.fail(f"could not initialise WS2812 strip on GPIO{cfg.get('gpio_pin', 12)}: {exc}")
+        res.fail(f"could not init WS2812 on GPIO{cfg.get('gpio_pin', 12)}: {exc}")
         return res.finalize()
 
+    hold = float(cfg.get("cycle_hold_seconds", 1.2))
     sequence = [
         ("RED", Color(255, 0, 0)),
         ("GREEN", Color(0, 255, 0)),
         ("BLUE", Color(0, 0, 255)),
     ]
+    driven = []
     try:
-        res.info(f"cycling {cfg.get('led_count', 18)} LEDs on GPIO{cfg.get('gpio_pin', 12)}")
+        res.info(f"cycling {cfg.get('led_count', 19)} LEDs on GPIO{cfg.get('gpio_pin', 12)}")
+        if strip.numPixels() != int(cfg.get("led_count", 19)):
+            res.fail(
+                f"LED count mismatch: strip reports {strip.numPixels()}, "
+                f"config expects {cfg.get('led_count', 19)}"
+            )
+            return res.finalize()
         for name, color in sequence:
             res.info(f"showing {name}")
             _fill(strip, color)
-            time.sleep(1.2 if ctx.interactive else 0.4)
+            sample = strip.getPixelColor(0)
+            if sample != color:
+                res.fail(f"{name}: pixel write verify failed (got {sample:#08x}, want {color:#08x})")
+                return res.finalize()
+            driven.append(name)
+            time.sleep(hold)
         _fill(strip, Color(0, 0, 0))
-        res.ok("drove RED -> GREEN -> BLUE on the strip")
+        if driven != ["RED", "GREEN", "BLUE"]:
+            res.fail(f"incomplete RGB cycle: {driven}")
+            return res.finalize()
+        res.ok("drove RED → GREEN → BLUE (pixel write verified)")
+        res.set_detail("rgb_driven", driven)
     except Exception as exc:
-        res.fail(f"error while driving strip: {exc}")
+        res.fail(f"strip error: {exc}")
         return res.finalize()
 
-    # Re-show a colour during the confirm so the operator can look.
     if ctx.interactive:
         _fill(strip, Color(255, 0, 0))
-    C.visual_check(res, "Did the RGB strip light up and change colours (red/green/blue)?",
-                   ctx.interactive)
+    ans = C.confirm("Did the RGB strip show red, green, and blue correctly?", ctx.interactive)
+    if ans is True:
+        res.ok("operator confirmed RGB colours")
+    elif ans is False:
+        res.fail("operator rejected RGB colours")
+    else:
+        res.fail("RGB visual confirmation required — cannot soft-pass")
     try:
         _fill(strip, Color(0, 0, 0))
     except Exception:
@@ -83,10 +94,9 @@ def test_rgb_light(ctx):
     return res.finalize()
 
 
-# ── White light (separate illuminator or shared strip) ──────
 def test_white_light(ctx):
     cfg = ctx.cfg("white_light")
-    res = C.Result("white_light", "3. White light")
+    res = C.Result("white_light", "5. White light")
     wtype = (cfg.get("type") or "gpio").lower()
 
     if wtype == "ws281x_shared":
@@ -96,23 +106,29 @@ def test_white_light(ctx):
 
 def _white_via_strip(ctx, res):
     rgb_cfg = ctx.cfg("rgb_light")
-    res.info("white light configured as the shared WS2812 strip (full white)")
-    if not C.is_root():
-        res.warn("not running as root - WS2812 needs sudo")
+    cfg = ctx.cfg("white_light")
     try:
         strip, Color = _make_strip(rgb_cfg)
-    except ImportError:
-        res.fail("rpi_ws281x not installed; cannot drive white via strip")
-        return res.finalize()
     except Exception as exc:
-        res.fail(f"could not initialise strip: {exc}")
+        res.fail(f"could not init strip for white: {exc}")
         return res.finalize()
     try:
+        initial = int(cfg.get("slider_initial_pct", 50))
         _fill(strip, Color(255, 255, 255))
-        res.ok("drove strip full white")
-        C.visual_check(res, "Did the strip light up bright WHITE?", ctx.interactive)
-    except Exception as exc:
-        res.fail(f"error driving white: {exc}")
+        res.ok("strip driven white")
+        if ctx.interactive and cfg.get("pwm_slider", True) and ctx.gui and getattr(ctx.gui, "run_pwm_slider", None):
+            def set_brightness(duty):
+                b = int(max(0, min(1, duty)) * 255)
+                _fill(strip, Color(b, b, b))
+
+            if ctx.gui.run_pwm_slider(rgb_cfg.get("gpio_pin", 12), set_brightness, initial) is False:
+                res.fail("operator cancelled white light test")
+                return res.finalize()
+        C.visual_check(
+            res,
+            "Did the white light turn on and respond to the brightness slider correctly?",
+            ctx.interactive,
+        )
     finally:
         try:
             _fill(strip, Color(0, 0, 0))
@@ -122,38 +138,51 @@ def _white_via_strip(ctx, res):
 
 
 def _white_via_gpio(ctx, res, cfg):
-    pin = cfg.get("gpio_pin")
-    if pin is None:
-        res.skip("white_light.gpio_pin not set in config.json - cannot test "
-                 "(set the BCM pin that switches your white illuminator)")
-        return res.finalize()
-
+    pin = cfg.get("gpio_pin", 13)
     active_high = cfg.get("active_high", True)
+
     try:
-        from gpiozero import LED
+        from gpiozero import PWMLED
     except Exception:
-        res.fail("gpiozero not installed (pip3 install gpiozero lgpio). Cannot toggle white light.")
+        res.fail("gpiozero not installed (pip3 install gpiozero lgpio)")
         return res.finalize()
 
-    led = None
+    pwm = None
     try:
-        led = LED(pin, active_high=active_high)
-        res.info(f"toggling white light on GPIO{pin} (active_high={active_high})")
-        for _ in range(3):
-            led.on()
-            time.sleep(0.5)
-            led.off()
-            time.sleep(0.3)
-        led.on()  # leave on for the visual confirm
-        res.ok(f"toggled GPIO{pin}")
-        C.visual_check(res, "Did the WHITE light turn on (and blink)?", ctx.interactive)
+        pwm = PWMLED(pin, active_high=active_high)
+        res.info(f"white light on GPIO{pin} via PWM")
+
+        def set_brightness(duty: float) -> None:
+            pwm.value = max(0.0, min(1.0, duty))
+
+        initial = int(cfg.get("slider_initial_pct", 50))
+        if ctx.interactive and cfg.get("pwm_slider", True):
+            if ctx.gui and getattr(ctx.gui, "run_pwm_slider", None):
+                if ctx.gui.run_pwm_slider(pin, set_brightness, initial) is False:
+                    res.fail("operator cancelled white light test")
+                    return res.finalize()
+            else:
+                from .ui_pwm_slider import has_display, run_brightness_slider
+                if has_display():
+                    if run_brightness_slider(set_brightness, pin=pin, initial_pct=initial,
+                                           title="White Light Brightness") is False:
+                        res.fail("operator cancelled white light test")
+                        return res.finalize()
+                else:
+                    set_brightness(1.0)
+
+        C.visual_check(
+            res,
+            "Did the white light turn on and respond to the brightness slider correctly?",
+            ctx.interactive,
+        )
     except Exception as exc:
-        res.fail(f"could not drive GPIO{pin}: {exc}")
+        res.fail(f"GPIO{pin} error: {exc}")
     finally:
         try:
-            if led is not None:
-                led.off()
-                led.close()
+            if pwm is not None:
+                pwm.value = 0.0
+                pwm.close()
         except Exception:
             pass
     return res.finalize()
