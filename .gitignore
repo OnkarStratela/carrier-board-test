@@ -24,3 +24,4 @@ build/*.tgz
 # Temp Excel exports
 bench-results/sheets/_test_*.xlsx
 bench-results/sheets/*_fresh.xlsx
+bench-results/sheets/~$*.xlsx
