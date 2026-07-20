@@ -1,0 +1,1 @@
+# Stratela results server package

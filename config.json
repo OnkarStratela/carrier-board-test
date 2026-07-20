@@ -9,6 +9,17 @@
     "_production_note": "On test SD card, stop rfid-led + uhf-keyboard-wedge before RGB/RFID tests to avoid GPIO12 and /run/rfid-wedge-tags.sock conflicts."
   },
 
+  "results_reporting": {
+    "enabled": true,
+    "api_url": "http://10.50.4.143:8787",
+    "api_key": "stratela-bench-2026",
+    "sid_default": "Prototype",
+    "queue_db": "results/sync_queue.db",
+    "retry_seconds": 5,
+    "timeout_seconds": 8,
+    "_note": "Bench PC runs Desktop/results/start_server.bat. SID = metalwork number. NID + serial from Ecobin login."
+  },
+
   "power_switch": {
     "enabled": true,
     "gpio_pin": null,
@@ -47,6 +58,7 @@
     "active_high": true,
     "pwm_slider": true,
     "slider_initial_pct": 50,
+    "pwm_frequency_hz": 1000,
     "_production": "PWM_LED_PIN=13, full brightness 1.0 in rfid_led_wedge.py"
   },
 

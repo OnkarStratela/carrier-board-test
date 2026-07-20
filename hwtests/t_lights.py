@@ -137,25 +137,20 @@ def _white_via_strip(ctx, res):
     return res.finalize()
 
 
+from .white_pwm import close_white_pwm, open_white_pwm, white_pwm_frequency
+
+
 def _white_via_gpio(ctx, res, cfg):
     pin = cfg.get("gpio_pin", 13)
-    active_high = cfg.get("active_high", True)
-
-    try:
-        from gpiozero import PWMLED
-    except Exception:
-        res.fail("gpiozero not installed (pip3 install gpiozero lgpio)")
-        return res.finalize()
-
     pwm = None
     try:
-        pwm = PWMLED(pin, active_high=active_high)
-        res.info(f"white light on GPIO{pin} via PWM")
+        initial = int(cfg.get("slider_initial_pct", 50))
+        pwm = open_white_pwm(cfg, initial_pct=initial)
+        res.info(f"white light on GPIO{pin} via PWM ({white_pwm_frequency(cfg)} Hz)")
 
         def set_brightness(duty: float) -> None:
             pwm.value = max(0.0, min(1.0, duty))
 
-        initial = int(cfg.get("slider_initial_pct", 50))
         if ctx.interactive and cfg.get("pwm_slider", True):
             if ctx.gui and getattr(ctx.gui, "run_pwm_slider", None):
                 if ctx.gui.run_pwm_slider(pin, set_brightness, initial) is False:
@@ -176,13 +171,11 @@ def _white_via_gpio(ctx, res, cfg):
             "Did the white light turn on and respond to the brightness slider correctly?",
             ctx.interactive,
         )
+    except ImportError:
+        res.fail("gpiozero not installed (pip3 install gpiozero lgpio)")
+        return res.finalize()
     except Exception as exc:
         res.fail(f"GPIO{pin} error: {exc}")
     finally:
-        try:
-            if pwm is not None:
-                pwm.value = 0.0
-                pwm.close()
-        except Exception:
-            pass
+        close_white_pwm(pwm)
     return res.finalize()

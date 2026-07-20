@@ -1,4 +1,4 @@
-# Test artifacts
+# Test artifacts (Pi SD runtime — use backup/pi-runtime/ for snapshots)
 results/
 *.log
 
@@ -9,6 +9,7 @@ __pycache__/
 .venv/
 venv/
 env/
+bench-results/.venv/
 
 # OS
 .DS_Store
@@ -19,3 +20,7 @@ build/cache/
 *.img
 *.img.xz
 build/*.tgz
+
+# Temp Excel exports
+bench-results/sheets/_test_*.xlsx
+bench-results/sheets/*_fresh.xlsx

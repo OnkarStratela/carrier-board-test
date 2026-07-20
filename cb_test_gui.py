@@ -23,6 +23,7 @@ sys.path.insert(0, HERE)
 
 from hwtests import common as C
 from hwtests.registry import REGISTRY, REGISTRY_BY_KEY, OPERATOR_TESTS
+from hwtests.results_reporter import ResultsReporter, overall_from_counts
 from hwtests.runner import Ctx, run_suite, summarize_counts, write_report
 
 BG = "#0f1117"
@@ -170,6 +171,19 @@ class CbTestApp:
         self._running = False
         self._stop = False
         self._ctx: Optional[Ctx] = None
+        self._reporter: Optional[ResultsReporter] = None
+        self._run_identity_snapshot: Optional[tuple[str, str, str]] = None
+        self._var_guard_pause = False
+
+        rep_cfg = self.config.get("results_reporting") or {}
+        eco = self.config.get("ecobin") or {}
+        from hwtests.pi_sid_map import read_pi_serial
+
+        self._pi_id = read_pi_serial()
+        self._sid_var = tk.StringVar(value=self._pi_id)
+        self._nid_var = tk.StringVar(value=eco.get("ecobin_id", ""))
+        self._serial_var = tk.StringVar(value=str(eco.get("serial_number", "")))
+        self._sync_var = tk.StringVar(value="")
 
         self._fonts = {
             "title": tkfont.Font(family="Segoe UI", size=17, weight="bold"),
@@ -180,7 +194,9 @@ class CbTestApp:
 
         self._build_ui()
         self._poll_log_queue()
+        self._reporter = ResultsReporter(self.config, log=self._append_log)
         self._refresh_header()
+        self.root.after(2000, self._poll_sync_status)
 
     def _load_config(self) -> dict:
         try:
@@ -188,6 +204,102 @@ class CbTestApp:
                 return json.load(fh)
         except (OSError, json.JSONDecodeError):
             return {}
+
+    @staticmethod
+    def _looks_like_wedge_epc(value: str) -> bool:
+        """RFID wedge types long hex EPC strings — not valid bench identity fields."""
+        s = value.strip().upper()
+        if len(s) < 12:
+            return False
+        if not all(ch in "0123456789ABCDEF" for ch in s):
+            return False
+        return len(s) >= 16 or (len(s) >= 12 and s.isdigit() is False)
+
+    def _set_var_safe(self, var: tk.StringVar, value: str) -> None:
+        self._var_guard_pause = True
+        try:
+            var.set(value)
+        finally:
+            self._var_guard_pause = False
+
+    def _release_identity_focus(self) -> None:
+        """Keep RFID wedge keystrokes out of identity fields unless operator is editing."""
+        self._lock_identity_entries()
+        try:
+            self.root.focus_set()
+        except tk.TclError:
+            pass
+
+    def _lock_identity_entries(self) -> None:
+        for entry in getattr(self, "_identity_entries", ()):
+            entry._wedge_editing = False
+            entry.config(state="readonly", takefocus=0)
+
+    def _restore_identity_display(self, sid: str, nid: str, serial: str) -> None:
+        self._set_var_safe(self._sid_var, sid)
+        self._set_var_safe(self._nid_var, nid)
+        self._set_var_safe(self._serial_var, serial)
+        self._release_identity_focus()
+
+    def _on_identity_var_write(self, field: str) -> None:
+        if self._var_guard_pause:
+            return
+        entry = self._entry_by_field.get(field)
+        if entry is not None and entry._wedge_editing and not self._running:
+            return
+        var = {"sid": self._sid_var, "nid": self._nid_var, "serial": self._serial_var}[field]
+        current = var.get()
+        if self._run_identity_snapshot and self._running:
+            good = self._run_identity_snapshot[{"sid": 0, "nid": 1, "serial": 2}[field]]
+            if current != good:
+                self.root.after_idle(lambda v=var, g=good: self._set_var_safe(v, g))
+            return
+
+    def _make_identity_entry(self, parent: tk.Widget, textvariable: tk.StringVar, width: int, field: str) -> tk.Entry:
+        entry = tk.Entry(
+            parent,
+            textvariable=textvariable,
+            font=self._fonts["body"],
+            width=width,
+            bg=BG3,
+            fg=TEXT,
+            readonlybackground=BG3,
+            disabledbackground=BG3,
+            insertbackground=TEXT,
+            relief="flat",
+            highlightthickness=0,
+            bd=0,
+            state="readonly",
+            takefocus=0,
+        )
+        entry._wedge_editing = False  # type: ignore[attr-defined]
+
+        def block_wedge_keys(_event=None, w: tk.Entry = entry) -> str:
+            if self._running or not w._wedge_editing:  # type: ignore[attr-defined]
+                return "break"
+            return ""
+
+        def begin_edit(_event=None, w: tk.Entry = entry) -> str:
+            if self._running:
+                self._release_identity_focus()
+                return "break"
+            w._wedge_editing = True  # type: ignore[attr-defined]
+            w.config(state="normal", takefocus=1)
+            w.focus_set()
+            return ""
+
+        def end_edit(_event=None, w: tk.Entry = entry) -> None:
+            if not w._wedge_editing:  # type: ignore[attr-defined]
+                return
+            w._wedge_editing = False  # type: ignore[attr-defined]
+            w.config(state="readonly", takefocus=0)
+            self.root.after(0, self._release_identity_focus)
+
+        entry.bind("<Button-1>", begin_edit)
+        entry.bind("<FocusOut>", end_edit)
+        for seq in ("<Key>", "<KeyPress>", "<KeyRelease>"):
+            entry.bind(seq, block_wedge_keys, add="+")
+        return entry
 
     def _build_ui(self):
         pad = 4 if self._compact else 12
@@ -200,6 +312,33 @@ class CbTestApp:
         header.pack_propagate(False)
         tk.Label(header, text="Bin Carrier-Board Test", font=self._fonts["title"],
                  fg=TEXT, bg=BG2).pack(side="left", padx=16, pady=(8 if self._compact else 14))
+
+        id_frame = tk.Frame(self.root, bg=BG3)
+        id_frame.pack(fill="x")
+        self._identity_entries: List[tk.Entry] = []
+        self._entry_by_field: Dict[str, tk.Entry] = {}
+        tk.Label(id_frame, text="PI-ID", font=self._fonts["body"], fg=MUTED, bg=BG3).pack(
+            side="left", padx=(12, 4), pady=6)
+        sid_entry = self._make_identity_entry(id_frame, self._sid_var, 18, "sid")
+        sid_entry.pack(side="left", padx=(0, 12))
+        self._identity_entries.append(sid_entry)
+        self._entry_by_field["sid"] = sid_entry
+        tk.Label(id_frame, text="NID", font=self._fonts["body"], fg=MUTED, bg=BG3).pack(
+            side="left", padx=(0, 4))
+        nid_entry = self._make_identity_entry(id_frame, self._nid_var, 22, "nid")
+        nid_entry.pack(side="left", padx=(0, 12))
+        self._identity_entries.append(nid_entry)
+        self._entry_by_field["nid"] = nid_entry
+        tk.Label(id_frame, text="Serial", font=self._fonts["body"], fg=MUTED, bg=BG3).pack(
+            side="left", padx=(0, 4))
+        serial_entry = self._make_identity_entry(id_frame, self._serial_var, 8, "serial")
+        serial_entry.pack(side="left", padx=(0, 12))
+        self._identity_entries.append(serial_entry)
+        self._entry_by_field["serial"] = serial_entry
+        for field, var in (("sid", self._sid_var), ("nid", self._nid_var), ("serial", self._serial_var)):
+            var.trace_add("write", lambda *_a, f=field: self._on_identity_var_write(f))
+        tk.Label(id_frame, textvariable=self._sync_var, font=self._fonts["body"],
+                 fg=ACCENT2, bg=BG3).pack(side="right", padx=12)
 
         body = tk.Frame(self.root, bg=BG)
         body.pack(fill="both", expand=True)
@@ -292,6 +431,8 @@ class CbTestApp:
         tk.Button(cf, text="  No  ", font=self._fonts["body"], bg="#f87171", fg="#fff", relief="flat",
                   padx=18, pady=10, command=lambda: self._on_confirm(False)).pack(side="left", padx=6)
 
+        self.root.after(100, self._release_identity_focus)
+
     def _on_confirm(self, value: bool):
         self.bridge.signal_confirm(value)
         self.notebook.select(0)
@@ -300,7 +441,80 @@ class CbTestApp:
         self.log_text.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
     def _refresh_header(self):
-        pass
+        if self._reporter and self.config.get("results_reporting", {}).get("enabled"):
+            self._sync_var.set(f"Sync: {self._reporter.status}")
+        else:
+            self._sync_var.set("")
+
+    def _poll_sync_status(self):
+        self._refresh_header()
+        self.root.after(2000, self._poll_sync_status)
+
+    def _identity(self) -> tuple[str, str, str]:
+        if self._run_identity_snapshot and self._running:
+            return self._run_identity_snapshot
+        sid = self._sid_var.get().strip() or self._pi_id
+        return sid, self._nid_var.get().strip(), self._serial_var.get().strip()
+
+    def _run_saved_message(self, sid: str) -> str:
+        if sid.strip().lower() == "prototype":
+            return 'Test run "demo" saved online.'
+        return f"Test run on {sid.strip()} saved online."
+
+    def _ask_run_saved_confirm(self, sid: str) -> bool:
+        result = {"keep": True}
+        msg = self._run_saved_message(sid)
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Test run saved")
+        dlg.configure(bg=BG2)
+        dlg.transient(self.root)
+        dlg.grab_set()
+        dlg.resizable(False, False)
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        w, h = 420, 160
+        dlg.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+        tk.Label(dlg, text=msg, font=self._fonts["heading"], fg=TEXT, bg=BG2,
+                 wraplength=380, justify="center").pack(pady=(28, 16), padx=20)
+        row = tk.Frame(dlg, bg=BG2)
+        row.pack(pady=(0, 20))
+
+        def keep():
+            result["keep"] = True
+            dlg.destroy()
+
+        def discard():
+            result["keep"] = False
+            dlg.destroy()
+
+        tk.Button(row, text="Confirm", font=self._fonts["body"], bg=ACCENT2, fg="#000",
+                  relief="flat", padx=18, pady=8, command=keep).pack(side="left", padx=8)
+        tk.Button(row, text="Don't save", font=self._fonts["body"], bg=BG3, fg=TEXT,
+                  relief="flat", padx=18, pady=8, command=discard).pack(side="left", padx=8)
+        dlg.protocol("WM_DELETE_WINDOW", keep)
+        dlg.wait_window()
+        return result["keep"]
+
+    def _begin_results_run(self) -> bool:
+        rep_cfg = self.config.get("results_reporting") or {}
+        if not rep_cfg.get("enabled"):
+            return True
+        sid, nid, serial = self._identity()
+        if not sid:
+            messagebox.showerror("PI-ID required", "Pi serial number could not be read.")
+            return False
+        if not nid or not serial:
+            messagebox.showerror(
+                "Novira ID required",
+                "Enter NID and Ecobin serial (from website login) before running tests.",
+            )
+            return False
+        if self._reporter:
+            self._reporter.bind_identity(sid, nid, serial)
+            self._reporter.start_run()
+            self._refresh_header()
+        self._run_identity_snapshot = (sid, nid, serial)
+        self.root.after(0, self._release_identity_focus)
+        return True
 
     def _can_run(self, key: str) -> bool:
         if not self.config.get("general", {}).get("sequential", True):
@@ -466,6 +680,8 @@ class CbTestApp:
     def show_rfid_panel(self, reader, min_tags: int, simulate: bool, stack=None) -> Optional[bool]:
         from hwtests.rfid_scanner import SimulateRfidReader
 
+        self._lock_identity_entries()
+        self.root.focus_set()
         self.notebook.select(1)
         self._clear_overlay()
         result: dict = {"ok": None}
@@ -554,6 +770,7 @@ class CbTestApp:
                 pass
         self._clear_overlay()
         self.notebook.select(0)
+        self._release_identity_focus()
         return result["ok"]
 
     def show_fan_panel(self, controller, read_state: Callable) -> Optional[bool]:
@@ -694,8 +911,8 @@ class CbTestApp:
         white_cfg = white_cfg or {}
         initial_pct = int(white_cfg.get("slider_initial_pct", 50))
         pin = white_cfg.get("gpio_pin", 13)
-        active_high = white_cfg.get("active_high", True)
         pwm = None
+        pwm_error = ""
         gates_cfg = self.config.get("camera_gates", {})
         min_span = int(gates_cfg.get("min_slider_span_pct", 40))
         require_white = bool(gates_cfg.get("require_white_pwm", True))
@@ -708,13 +925,26 @@ class CbTestApp:
             "bright_max": initial_pct,
         }
 
+        try:
+            from hwtests.white_pwm import close_white_pwm, open_white_pwm, white_pwm_frequency
+
+            pwm = open_white_pwm(white_cfg, initial_pct=initial_pct)
+            gate["white_pwm"] = True
+            pwm_hz = white_pwm_frequency(white_cfg)
+        except Exception as exc:
+            pwm_error = str(exc)
+            pwm_hz = 0
+
         def set_brightness(duty: float) -> None:
-            if pwm is not None:
-                try:
-                    pwm.value = max(0.0, min(1.0, duty))
-                    gate["white_pwm"] = True
-                except Exception:
-                    pass
+            if pwm is None:
+                return
+            try:
+                pwm.value = max(0.0, min(1.0, duty))
+                gate["white_pwm"] = True
+            except Exception as exc:
+                nonlocal pwm_error
+                pwm_error = str(exc)
+                self._append_log("fail", f"White light PWM write failed: {exc}")
 
         def finish(ok: bool):
             stop_cam.set()
@@ -748,7 +978,13 @@ class CbTestApp:
         tk.Button(bf, text="Continue", font=self._fonts["body"], bg=ACCENT, fg="#fff", relief="flat",
                   command=lambda: finish(True)).pack(side="left", padx=6)
 
-        status_var = tk.StringVar(value="Starting camera…")
+        status_var = tk.StringVar(
+            value=(
+                f"White light on GPIO{pin} at {pwm_hz} Hz"
+                if pwm is not None
+                else f"White light unavailable: {pwm_error or 'unknown error'}"
+            )
+        )
         tk.Label(self.overlay_frame, textvariable=status_var, font=self._fonts["body"],
                  fg=MUTED, bg=BG2).pack(side="bottom", pady=(0, 4))
 
@@ -769,8 +1005,8 @@ class CbTestApp:
                          length=(300 if self._compact else 400),
                          bg=BG3, fg=TEXT, troughcolor=BG, activebackground=ACCENT,
                          highlightthickness=0, command=on_slide)
-        scale.set(initial_pct)
         scale.pack(side="left", fill="x", expand=True)
+        scale.set(initial_pct)
         tk.Label(self.overlay_frame, text=f"White light brightness (GPIO{pin}) — move low↔high",
                  font=self._fonts["body"], fg=MUTED, bg=BG2).pack(side="bottom", pady=(0, 2))
 
@@ -788,13 +1024,6 @@ class CbTestApp:
 
         def set_status(msg: str):
             status_var.set(msg)
-
-        try:
-            from gpiozero import PWMLED
-            pwm = PWMLED(pin, active_high=active_high)
-            on_slide(str(initial_pct))
-        except Exception as exc:
-            status_var.set(f"White light unavailable: {exc}")
 
         def camera_loop():
             cam = None
@@ -842,9 +1071,9 @@ class CbTestApp:
         self.root.wait_variable(done_var)
         stop_cam.set()
         try:
-            if pwm is not None:
-                pwm.value = 0.0
-                pwm.close()
+            from hwtests.white_pwm import close_white_pwm
+
+            close_white_pwm(pwm)
         except Exception:
             pass
         self._clear_overlay()
@@ -952,8 +1181,11 @@ class CbTestApp:
     def run_all(self):
         if self._running:
             return
+        if not self._begin_results_run():
+            return
         self._stop = False
         self._running = True
+        self.root.after(0, self._release_identity_focus)
         self._ctx = Ctx(self.config, interactive=True, results_dir=self.results_dir, gui=self.bridge)
         for k in self.test_status:
             self._update_test_status(k, "pending")
@@ -965,8 +1197,11 @@ class CbTestApp:
             return
         if not self._can_run(key):
             return
+        if not self._begin_results_run():
+            return
         self._stop = False
         self._running = True
+        self.root.after(0, self._release_identity_focus)
         if self._ctx is None:
             self._ctx = Ctx(self.config, interactive=True, results_dir=self.results_dir, gui=self.bridge)
         self._update_test_status(key, "pending")
@@ -1007,6 +1242,10 @@ class CbTestApp:
             self.root.after(0, lambda: self._update_test_status(r.key, r.status))
             if self._ctx:
                 self._ctx.test_results[r.key] = r
+            if self._reporter:
+                self._reporter.test_done(
+                    r.key, r.status, r.duration_s, r.as_dict().get("lines", []),
+                )
 
         if only is None:
             auto_keys = {k for k, _, _ in REGISTRY if k not in OPERATOR_TESTS}
@@ -1037,6 +1276,7 @@ class CbTestApp:
 
         path = write_report(results, ctx)
         counts = summarize_counts(results)
+        overall = overall_from_counts(counts)
 
         def finish():
             if counts[C.FAIL]:
@@ -1049,6 +1289,22 @@ class CbTestApp:
                 self._append_log("warn", "Suite finished — incomplete or mixed results.")
             if path:
                 self._append_log("head", f"Report: {path}")
+            sid, nid, serial = self._run_identity_snapshot or self._identity()
+            if self._reporter and self._reporter.sid:
+                sid, nid, serial = self._reporter.sid, self._reporter.nid, self._reporter.ecobin_serial
+            self._append_log("info", f"Recorded SID={sid} NID={nid} serial={serial} → {overall}")
+            log_text = self.log_text.get("1.0", "end-1c")
+            if self._reporter and self.config.get("results_reporting", {}).get("enabled"):
+                self._reporter.complete(overall, counts, log_text)
+                self._reporter.flush()
+                if not self._ask_run_saved_confirm(sid):
+                    self._reporter.discard_run()
+                    self._append_log("warn", "Online record removed (Don't save).")
+                else:
+                    self._append_log("ok", "Online record confirmed.")
+            self._restore_identity_display(sid, nid, serial)
+            self._run_identity_snapshot = None
+            self._refresh_header()
             self._running = False
             self._update_buttons_after_run()
             C.set_gui_context(None)
@@ -1063,6 +1319,7 @@ class CbTestApp:
     def run(self):
         self._update_buttons_after_run()
         if os.environ.get("CB_TEST_KIOSK") == "1":
+            self.root.overrideredirect(True)
             self.root.attributes("-fullscreen", True)
             self.root.bind("<Escape>", lambda _e: self.root.attributes("-fullscreen", False))
         self.root.mainloop()

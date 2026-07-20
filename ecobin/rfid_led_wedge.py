@@ -41,6 +41,7 @@ LED_CHANNEL    = 0
 
 # ── Simple PWM LED on GPIO13 (independent of the WS2812 strip) ──
 PWM_LED_PIN        = 13
+PWM_LED_FREQUENCY  = 10000
 PWM_LED_BRIGHTNESS = 1.0
 # ────────────────────────────────────────────────────────────
 
@@ -303,7 +304,7 @@ def main() -> int:
     pwm_led = None
     if PWMLED is not None:
         try:
-            pwm_led = PWMLED(PWM_LED_PIN)
+            pwm_led = PWMLED(PWM_LED_PIN, frequency=PWM_LED_FREQUENCY)
             pwm_led.value = PWM_LED_BRIGHTNESS
             print(f"[LED-RFID] GPIO{PWM_LED_PIN} PWM LED ON.")
             sys.stdout.flush()
